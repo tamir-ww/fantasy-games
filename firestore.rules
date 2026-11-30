@@ -1,0 +1,59 @@
+rules_version = '2';
+// Paste into Firebase console > Firestore > Rules. ADMIN_EMAIL is the game manager's sign-in email.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isAdmin() { return signedIn() && request.auth.token.email == 'ADMIN_EMAIL' && request.auth.token.email_verified == true; }
+    function lockOf(gw) { return get(/databases/$(database)/documents/gws/$(string(gw))).data.lock; }
+    function leagueOf(id) { return get(/databases/$(database)/documents/leagues/$(id)).data; }
+
+    // lock time of each gameweek = kickoff of its first match (synced from FPL by the admin's browser)
+    match /gws/{g} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+    match /users/{uid} {
+      allow read: if signedIn();
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.name is string && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 20;
+    }
+    match /leagues/{id} {
+      allow read: if signedIn();
+      allow create: if signedIn() && (
+        (id == 'all' && isAdmin()) ||
+        (id != 'all' && id.matches('^[A-Z0-9]{6}$')
+          && request.resource.data.owner == request.auth.uid
+          && request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 30
+          && request.resource.data.threshold is int && request.resource.data.threshold >= 1 && request.resource.data.threshold <= 20
+          && request.resource.data.startGw is int
+          && request.time < lockOf(request.resource.data.startGw)));
+      // before the league starts the owner may change anything; afterwards only the name
+      allow update: if signedIn() && resource.data.owner == request.auth.uid
+        && request.resource.data.owner == resource.data.owner
+        && request.resource.data.threshold is int && request.resource.data.threshold >= 1 && request.resource.data.threshold <= 20
+        && (request.time < lockOf(resource.data.startGw)
+              ? request.time < lockOf(request.resource.data.startGw)
+              : (request.resource.data.startGw == resource.data.startGw && request.resource.data.threshold == resource.data.threshold));
+      allow delete: if signedIn() && id != 'all' && resource.data.owner == request.auth.uid && request.time < lockOf(resource.data.startGw);
+    }
+    // joining or leaving a league is possible only until its first gameweek locks
+    match /members/{id} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.uid == request.auth.uid
+        && id == request.resource.data.league + '_' + request.auth.uid
+        && request.time < lockOf(leagueOf(request.resource.data.league).startGw);
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid
+        && request.time < lockOf(leagueOf(resource.data.league).startGw);
+    }
+    // a pick can be made or changed only by its owner, only in a league they belong to, and only before the gameweek locks
+    match /picks/{id} {
+      allow read: if signedIn();
+      allow create, update: if signedIn() && request.resource.data.uid == request.auth.uid
+        && request.resource.data.gw is int && request.resource.data.p is int
+        && id == request.auth.uid + '_' + request.resource.data.league + '_g' + string(request.resource.data.gw)
+        && exists(/databases/$(database)/documents/members/$(request.resource.data.league + '_' + request.auth.uid))
+        && request.resource.data.gw >= leagueOf(request.resource.data.league).startGw
+        && request.time < lockOf(request.resource.data.gw);
+    }
+  }
+}

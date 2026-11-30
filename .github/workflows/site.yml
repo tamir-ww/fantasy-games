@@ -1,0 +1,49 @@
+name: site
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '*/10 * * * *'   # wakes up often, but only rebuilds when a match starts/ends, a gameweek locks, or once a day
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: site
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - id: data
+        run: node build.mjs
+        env:
+          FORCE: ${{ github.event_name != 'schedule' }}
+      - name: Save snapshots
+        if: steps.data.outputs.build == 'true'
+        run: |
+          if ! git diff --quiet state/snap.json; then
+            git config user.name "fantasy-games bot"
+            git config user.email "actions@users.noreply.github.com"
+            git add state/snap.json
+            git commit -m "Save available-player snapshot [skip ci]"
+            git push
+          fi
+      - name: Assemble site
+        if: steps.data.outputs.build == 'true'
+        run: cp index.html app.js config.js 404.html _site/ && touch _site/.nojekyll
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.data.outputs.build == 'true'
+        with:
+          path: _site
+      - id: deploy
+        if: steps.data.outputs.build == 'true'
+        uses: actions/deploy-pages@v4
